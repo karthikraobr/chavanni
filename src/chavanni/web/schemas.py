@@ -2602,6 +2602,23 @@ class TaxHarvestResponse(BaseModel):
     )
     quality: QualityDto
 
+class ExposureSourceDto(BaseModel):
+    source_kind: str = Field(description="direct or fund.")
+    instrument_id: int | None
+    name: str
+    value: str
+    pct_of_company: str
+
+
+class FundTopHoldingDto(BaseModel):
+    isin: str | None
+    name: str
+    sector: str
+    country: str
+    weight_pct: str
+    value: str
+
+
 class UnderlyingStockDto(BaseModel):
     isin: str | None
     name: str
@@ -2621,6 +2638,18 @@ class UnderlyingStockDto(BaseModel):
         description="True when a holding or disclosure row had no ISIN; it is never merged by name.",
     )
     note: str | None = Field(default=None, description="Plain note, for example a missing ISIN.")
+    country: str = Field(
+        default="Unknown",
+        description="Country derived from the ISIN prefix; Unknown when absent or unrecognized.",
+    )
+    region: str = Field(
+        default="Unknown",
+        description="Region derived from the ISIN prefix; Unknown when absent or unrecognized.",
+    )
+    sources: list[ExposureSourceDto] = Field(
+        default_factory=list,
+        description="Per-source value breakdown summing to total_value (direct holding and each fund/ETF).",
+    )
 
 
 class FundLookThroughDto(BaseModel):
@@ -2650,6 +2679,14 @@ class FundLookThroughDto(BaseModel):
     trust_units_weight_pct: str | None = Field(description="Listed InvIT (23) / REIT (25) trust units weight; part of not in shares.")
     trust_units_value: str | None
     stocks_count: int
+    top_holdings: list[FundTopHoldingDto] = Field(
+        default_factory=list,
+        description="Top disclosed company holdings inside this fund or ETF, with scaled weight and rupee stake.",
+    )
+    sector_breakdown: list[BreakdownSliceDto] = Field(
+        default_factory=list,
+        description="Sector breakdown of disclosed company holdings inside this fund or ETF.",
+    )
 
 
 class UncoveredHoldingDto(BaseModel):
@@ -2732,6 +2769,8 @@ class LookThroughResponse(BaseModel):
     asset_allocation: list[BreakdownSliceDto]
     sector_allocation: list[BreakdownSliceDto]
     market_cap_allocation: list[BreakdownSliceDto]
+    country_allocation: list[BreakdownSliceDto] = Field(default_factory=list)
+    region_allocation: list[BreakdownSliceDto] = Field(default_factory=list)
     plan_audit: list[PlanAuditRowDto]
     regular_plan_value: str | None = Field(
         description="Value of priced funds known to be in Regular plans; null when none of them has a price."

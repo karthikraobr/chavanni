@@ -134,6 +134,131 @@ _HYBRID_WORDS = (
 )
 
 
+_FUND_TOP_HOLDINGS_LIMIT = 15
+
+# ISO 3166-1 alpha-2 ISIN prefixes -> (country, region).
+_ISIN_GEOGRAPHY: dict[str, tuple[str, str]] = {
+    "IN": ("India", "India"),
+    "US": ("United States", "North America"),
+    "CA": ("Canada", "North America"),
+    "GB": ("United Kingdom", "Europe"),
+    "DE": ("Germany", "Europe"),
+    "FR": ("France", "Europe"),
+    "NL": ("Netherlands", "Europe"),
+    "CH": ("Switzerland", "Europe"),
+    "IE": ("Ireland", "Europe"),
+    "LU": ("Luxembourg", "Europe"),
+    "SE": ("Sweden", "Europe"),
+    "DK": ("Denmark", "Europe"),
+    "FI": ("Finland", "Europe"),
+    "NO": ("Norway", "Europe"),
+    "ES": ("Spain", "Europe"),
+    "IT": ("Italy", "Europe"),
+    "BE": ("Belgium", "Europe"),
+    "AT": ("Austria", "Europe"),
+    "PT": ("Portugal", "Europe"),
+    "PL": ("Poland", "Europe"),
+    "GR": ("Greece", "Europe"),
+    "HU": ("Hungary", "Europe"),
+    "CZ": ("Czech Republic", "Europe"),
+    "JE": ("Jersey", "Europe"),
+    "JP": ("Japan", "Asia-Pacific"),
+    "AU": ("Australia", "Asia-Pacific"),
+    "NZ": ("New Zealand", "Asia-Pacific"),
+    "HK": ("Hong Kong", "Asia-Pacific"),
+    "SG": ("Singapore", "Asia-Pacific"),
+    "KR": ("South Korea", "Asia-Pacific"),
+    "TW": ("Taiwan", "Asia-Pacific"),
+    "CN": ("China", "Emerging Markets"),
+    "BR": ("Brazil", "Emerging Markets"),
+    "MX": ("Mexico", "Emerging Markets"),
+    "ZA": ("South Africa", "Emerging Markets"),
+    "ID": ("Indonesia", "Emerging Markets"),
+    "TH": ("Thailand", "Emerging Markets"),
+    "MY": ("Malaysia", "Emerging Markets"),
+    "PH": ("Philippines", "Emerging Markets"),
+    "TR": ("Turkey", "Emerging Markets"),
+    "SA": ("Saudi Arabia", "Emerging Markets"),
+    "AE": ("United Arab Emirates", "Emerging Markets"),
+    "QA": ("Qatar", "Emerging Markets"),
+    "KW": ("Kuwait", "Emerging Markets"),
+    "CL": ("Chile", "Emerging Markets"),
+    "PE": ("Peru", "Emerging Markets"),
+    "CO": ("Colombia", "Emerging Markets"),
+    "EG": ("Egypt", "Emerging Markets"),
+    "IL": ("Israel", "Middle East"),
+    "KY": ("Cayman Islands", "Other"),
+    "BM": ("Bermuda", "Other"),
+    "VG": ("British Virgin Islands", "Other"),
+}
+
+
+_EXCHANGE_GEOGRAPHY: dict[str, tuple[str, str]] = {
+    "NSE": ("India", "India"),
+    "BSE": ("India", "India"),
+    "NYSE": ("United States", "North America"),
+    "NASDAQ": ("United States", "North America"),
+    "AMEX": ("United States", "North America"),
+    "ARCA": ("United States", "North America"),
+    "BATS": ("United States", "North America"),
+    "US": ("United States", "North America"),
+    "XETRA": ("Germany", "Europe"),
+    "FRA": ("Germany", "Europe"),
+    "GETTEX": ("Germany", "Europe"),
+    "STU": ("Germany", "Europe"),
+    "MUN": ("Germany", "Europe"),
+    "LSE": ("United Kingdom", "Europe"),
+}
+
+
+def _isin_geography(isin: str | None, *, no_isin: bool = False) -> tuple[str, str]:
+    """Return (country, region) derived from a valid ISIN's ISO 3166-1 alpha-2 prefix."""
+    if no_isin:
+        return ("Unknown", "Unknown")
+    code = _valid_isin(isin)
+    if not code:
+        return ("Unknown", "Unknown")
+    return _ISIN_GEOGRAPHY.get(code[:2], (code[:2], "Other"))
+
+
+def _direct_equity_geography(
+    isin: str | None,
+    *,
+    no_isin: bool,
+    exchange: str | None,
+    currency: str | None,
+) -> tuple[str, str]:
+    """Return (country, region) for a direct share: valid ISIN, then exchange, then USD."""
+    country, region = _isin_geography(isin, no_isin=no_isin)
+    if country != "Unknown":
+        return (country, region)
+    exch = (exchange or "").strip().upper()
+    if exch in _EXCHANGE_GEOGRAPHY:
+        return _EXCHANGE_GEOGRAPHY[exch]
+    if (currency or "").strip().upper() == "USD":
+        return ("United States", "North America")
+    return ("Unknown", "Unknown")
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureSource:
+    source_kind: str  # "direct" | "fund"
+    instrument_id: int | None
+    name: str
+    value: Decimal
+    pct_of_company: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class FundTopHolding:
+    isin: str | None
+    name: str
+    sector: str
+    country: str
+    weight_pct: Decimal
+    value: Decimal
+
+
 @dataclass(frozen=True, slots=True)
 class UnderlyingExposure:
     isin: str | None
@@ -149,6 +274,9 @@ class UnderlyingExposure:
     via_names: tuple[str, ...]
     no_isin: bool = False
     note: str | None = None
+    country: str = "Unknown"
+    region: str = "Unknown"
+    sources: tuple[ExposureSource, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +317,8 @@ class FundLookThrough:
     trust_units_weight_pct: Decimal | None = None
     trust_units_value: Decimal | None = None
     stocks_count: int = 0
+    top_holdings: tuple[FundTopHolding, ...] = ()
+    sector_breakdown: tuple[BreakdownSlice, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +387,8 @@ class LookThroughReport:
     all_direct: bool
     plan_audit_notes: list[str]
     expense_ratio_source: ExpenseRatioSource | None = None
+    country_allocation: list[BreakdownSlice] = field(default_factory=list)
+    region_allocation: list[BreakdownSlice] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -271,6 +403,9 @@ class _ExposureAcc:
     via_names: set[str] = field(default_factory=set)
     no_isin: bool = False
     note: str | None = None
+    country: str | None = None
+    region: str | None = None
+    source_values: dict[tuple[str, int | None, str], Decimal] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -642,6 +777,8 @@ def _make_fund(
     trust_units_weight_pct: Decimal | None = None,
     trust_units_value: Decimal | None = None,
     stocks_count: int = 0,
+    top_holdings: tuple[FundTopHolding, ...] = (),
+    sector_breakdown: tuple[BreakdownSlice, ...] = (),
 ) -> FundLookThrough:
     return FundLookThrough(
         instrument_id=h.instrument_id,
@@ -666,6 +803,8 @@ def _make_fund(
         trust_units_weight_pct=trust_units_weight_pct,
         trust_units_value=trust_units_value,
         stocks_count=stocks_count,
+        top_holdings=top_holdings,
+        sector_breakdown=sector_breakdown,
     )
 
 
@@ -697,7 +836,11 @@ def _analyze_base(
         no_isin: bool = False,
         note: str | None = None,
         via: str | None = None,
+        country: str | None = None,
+        region: str | None = None,
     ) -> _ExposureAcc:
+        known_country = country if country and country != "Unknown" else None
+        known_region = region if known_country else None
         acc = exposures.get(key)
         if acc is None:
             acc = _ExposureAcc(
@@ -708,6 +851,8 @@ def _analyze_base(
                 market_cap=_clean_meta(market_cap),
                 no_isin=no_isin,
                 note=note,
+                country=known_country,
+                region=known_region,
             )
             exposures[key] = acc
         else:
@@ -717,6 +862,9 @@ def _analyze_base(
                 acc.market_cap = _clean_meta(market_cap)
             if note and not acc.note:
                 acc.note = note
+            if acc.country is None and known_country is not None:
+                acc.country = known_country
+                acc.region = known_region
         if via:
             acc.via_names.add(via)
         return acc
@@ -827,6 +975,13 @@ def _analyze_base(
                     label_isin = raw_isin
                     no_isin = True
                     note = "No readable ISIN; shown on its own row and not merged by name."
+                inst = ledger.instruments.get(h.instrument_id)
+                dir_country, dir_region = _direct_equity_geography(
+                    label_isin,
+                    no_isin=no_isin,
+                    exchange=inst.exchange if inst else None,
+                    currency=inst.currency if inst else None,
+                )
                 acc = _exposure(
                     key,
                     isin=label_isin,
@@ -835,8 +990,12 @@ def _analyze_base(
                     market_cap=h.market_cap,
                     no_isin=no_isin,
                     note=note,
+                    country=dir_country,
+                    region=dir_region,
                 )
                 acc.direct_value += value
+                src_key = ("direct", h.instrument_id, h.name)
+                acc.source_values[src_key] = acc.source_values.get(src_key, ZERO) + value
                 continue
 
             uncovered_value += value
@@ -1045,27 +1204,68 @@ def _analyze_base(
         allocated = _allocate_cents(covered_fund_value, slice_weights)
         trust_value_total = ZERO
         other_not_share_value_total = ZERO
+        fund_top_holdings: list[FundTopHolding] = []
+        fund_sector_values: dict[str, Decimal] = defaultdict(Decimal)
+        fund_sector_weights: dict[str, Decimal] = defaultdict(Decimal)
         for (kind_name, key_opt), contrib in zip(slice_kinds, allocated, strict=True):
             if kind_name == "share":
                 assert key_opt is not None
                 slot = share_groups[key_opt]
                 row_obj = slot["row"]
                 assert isinstance(row_obj, MfHoldingRow)
+                holding_isin = slot["isin"] if isinstance(slot["isin"], str) else None
+                holding_no_isin = bool(slot["no_isin"])
+                holding_name = row_obj.holding_name or str(holding_isin or "Unnamed holding")
+                holding_sector = _clean_meta(row_obj.sector) or "Unclassified"
+                holding_country, _ = _isin_geography(holding_isin, no_isin=holding_no_isin)
+                raw_weight = Decimal(slot["weight"])
+                scaled_weight = raw_weight * weight_scale
                 acc = _exposure(
                     key_opt,
-                    isin=slot["isin"] if isinstance(slot["isin"], str) else None,
-                    name=row_obj.holding_name or str(slot["isin"] or "Unnamed holding"),
+                    isin=holding_isin,
+                    name=holding_name,
                     sector=row_obj.sector,
                     market_cap=row_obj.market_cap,
-                    no_isin=bool(slot["no_isin"]),
+                    no_isin=holding_no_isin,
                     note=slot["note"] if isinstance(slot["note"], str) else None,
                     via=h.name,
                 )
                 acc.fund_value += contrib
+                src_key = ("fund", h.instrument_id, h.name)
+                acc.source_values[src_key] = acc.source_values.get(src_key, ZERO) + contrib
+                if contrib > ZERO or raw_weight > ZERO:
+                    fund_top_holdings.append(
+                        FundTopHolding(
+                            isin=holding_isin,
+                            name=holding_name,
+                            sector=holding_sector,
+                            country=holding_country,
+                            weight_pct=_pct(scaled_weight),
+                            value=contrib,
+                        )
+                    )
+                    fund_sector_values[holding_sector] += contrib
+                    fund_sector_weights[holding_sector] += scaled_weight
             elif kind_name == "trust":
                 trust_value_total += contrib
             else:
                 other_not_share_value_total += contrib
+
+        fund_top_holdings.sort(
+            key=lambda x: (-x.value, -x.weight_pct, x.name, x.isin or "")
+        )
+        top_holdings_tuple = tuple(fund_top_holdings[:_FUND_TOP_HOLDINGS_LIMIT])
+        sector_breakdown_tuple = tuple(
+            BreakdownSlice(
+                label=sec,
+                value=_money(val),
+                pct=_pct(fund_sector_weights[sec]),
+            )
+            for sec, val in sorted(
+                fund_sector_values.items(), key=lambda kv: (-kv[1], kv[0])
+            )
+            if val > ZERO or fund_sector_weights[sec] > ZERO
+        )
 
         listed_not_in_shares_value = trust_value_total + other_not_share_value_total
         not_in_shares_total += listed_not_in_shares_value
@@ -1126,6 +1326,8 @@ def _analyze_base(
                 trust_units_weight_pct=trust_weight_pct,
                 trust_units_value=trust_value_total,
                 stocks_count=len(sorted_share_keys),
+                top_holdings=top_holdings_tuple,
+                sector_breakdown=sector_breakdown_tuple,
             )
         )
 
@@ -1195,6 +1397,45 @@ def _merge_funds(rows: list[FundLookThrough]) -> list[FundLookThrough]:
                 return None
             return a + b
 
+        merged_top: dict[tuple[str | None, str], FundTopHolding] = {}
+        for th in (*prev.top_holdings, *row.top_holdings):
+            tkey = (th.isin, th.name)
+            existing_th = merged_top.get(tkey)
+            if existing_th is None:
+                merged_top[tkey] = th
+            else:
+                merged_top[tkey] = FundTopHolding(
+                    isin=existing_th.isin,
+                    name=existing_th.name,
+                    sector=existing_th.sector,
+                    country=existing_th.country,
+                    weight_pct=existing_th.weight_pct,
+                    value=existing_th.value + th.value,
+                )
+        sorted_top = tuple(
+            sorted(
+                merged_top.values(),
+                key=lambda x: (-x.value, -x.weight_pct, x.name, x.isin or ""),
+            )[:_FUND_TOP_HOLDINGS_LIMIT]
+        )
+        merged_sectors: dict[str, BreakdownSlice] = {}
+        for sb in (*prev.sector_breakdown, *row.sector_breakdown):
+            existing_sb = merged_sectors.get(sb.label)
+            if existing_sb is None:
+                merged_sectors[sb.label] = sb
+            else:
+                merged_sectors[sb.label] = BreakdownSlice(
+                    label=existing_sb.label,
+                    value=existing_sb.value + sb.value,
+                    pct=existing_sb.pct,
+                )
+        sorted_sectors = tuple(
+            sorted(
+                merged_sectors.values(),
+                key=lambda x: (-x.value, x.label),
+            )
+        )
+
         grouped[row.instrument_id] = FundLookThrough(
             instrument_id=prev.instrument_id,
             name=prev.name,
@@ -1228,6 +1469,8 @@ def _merge_funds(rows: list[FundLookThrough]) -> list[FundLookThrough]:
             else row.trust_units_weight_pct,
             trust_units_value=_sum(prev.trust_units_value, row.trust_units_value),
             stocks_count=max(prev.stocks_count, row.stocks_count),
+            top_holdings=sorted_top,
+            sector_breakdown=sorted_sectors,
         )
     return sorted(grouped.values(), key=lambda f: (-(f.market_value or ZERO), f.name, f.instrument_id))
 
@@ -1257,6 +1500,9 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
                     via_names=set(acc.via_names),
                     no_isin=acc.no_isin,
                     note=acc.note,
+                    country=acc.country,
+                    region=acc.region,
+                    source_values=dict(acc.source_values),
                 )
             else:
                 prev.direct_value += acc.direct_value
@@ -1265,6 +1511,11 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
                 prev.sector = prev.sector or acc.sector
                 prev.market_cap = prev.market_cap or acc.market_cap
                 prev.note = prev.note or acc.note
+                if (not prev.country or prev.country == "Unknown") and acc.country and acc.country != "Unknown":
+                    prev.country = acc.country
+                    prev.region = acc.region
+                for skey, sval in acc.source_values.items():
+                    prev.source_values[skey] = prev.source_values.get(skey, ZERO) + sval
     return _BaseAnalysis(
         total_value=total_value,
         covered_value=covered_value,
@@ -1514,6 +1765,25 @@ def _compute_look_through(
     company_total = sum((val for _, val in exposure_values), ZERO)
     underlying: list[UnderlyingExposure] = []
     for acc, total_val in exposure_values:
+        if acc.country and acc.country != "Unknown":
+            country, region = acc.country, acc.region or "Other"
+        else:
+            country, region = _isin_geography(acc.isin, no_isin=acc.no_isin)
+        sources = tuple(
+            ExposureSource(
+                source_kind=skind,
+                instrument_id=inst_id,
+                name=sname,
+                value=sval,
+                pct_of_company=_pct(sval / total_val * HUNDRED)
+                if total_val > ZERO
+                else Decimal("0.0"),
+            )
+            for (skind, inst_id, sname), sval in sorted(
+                ((k, v) for k, v in acc.source_values.items() if v > ZERO),
+                key=lambda kv: (-kv[1], kv[0][0], kv[0][2], kv[0][1] or 0),
+            )
+        )
         underlying.append(
             UnderlyingExposure(
                 isin=acc.isin,
@@ -1535,6 +1805,9 @@ def _compute_look_through(
                 via_names=tuple(sorted(acc.via_names)),
                 no_isin=acc.no_isin,
                 note=acc.note,
+                country=country,
+                region=region,
+                sources=sources,
             )
         )
     underlying.sort(key=lambda u: (-u.total_value, u.isin or "", u.name))
@@ -1548,16 +1821,20 @@ def _compute_look_through(
 
     sector_totals: dict[str, Decimal] = defaultdict(Decimal)
     cap_totals: dict[str, Decimal] = defaultdict(Decimal)
+    country_totals: dict[str, Decimal] = defaultdict(Decimal)
+    region_totals: dict[str, Decimal] = defaultdict(Decimal)
     for u in underlying:
         sector_totals[u.sector] += u.total_value
         cap_totals[u.market_cap] += u.total_value
+        country_totals[u.country] += u.total_value
+        region_totals[u.region] += u.total_value
     sector_allocation = [
         BreakdownSlice(
             label=k,
             value=_money(v),
             pct=_pct(v / company_total * HUNDRED) if company_total > ZERO else Decimal("0.0"),
         )
-        for k, v in sorted(sector_totals.items(), key=lambda x: x[1], reverse=True)
+        for k, v in sorted(sector_totals.items(), key=lambda x: (-x[1], x[0]))
     ]
     cap_allocation = [
         BreakdownSlice(
@@ -1565,7 +1842,23 @@ def _compute_look_through(
             value=_money(v),
             pct=_pct(v / company_total * HUNDRED) if company_total > ZERO else Decimal("0.0"),
         )
-        for k, v in sorted(cap_totals.items(), key=lambda x: x[1], reverse=True)
+        for k, v in sorted(cap_totals.items(), key=lambda x: (-x[1], x[0]))
+    ]
+    country_allocation = [
+        BreakdownSlice(
+            label=k,
+            value=_money(v),
+            pct=_pct(v / company_total * HUNDRED) if company_total > ZERO else Decimal("0.0"),
+        )
+        for k, v in sorted(country_totals.items(), key=lambda x: (-x[1], x[0]))
+    ]
+    region_allocation = [
+        BreakdownSlice(
+            label=k,
+            value=_money(v),
+            pct=_pct(v / company_total * HUNDRED) if company_total > ZERO else Decimal("0.0"),
+        )
+        for k, v in sorted(region_totals.items(), key=lambda x: (-x[1], x[0]))
     ]
 
     # 3. Plan audit (all mutual funds, including debt/regular plans and unpriced ones).
@@ -1587,29 +1880,29 @@ def _compute_look_through(
     total_cost = ZERO if all_direct else (sum(costs, ZERO) if costs else None)
     ratio_dates = [p.ter_date for p in plan_audit if p.ter_date is not None]
 
-    # 4. Pairwise MF overlap matrix (opened mutual funds with listed company shares).
-    covered_mf = [
+    # 4. Pairwise overlap matrix (opened mutual funds and ETFs with listed company shares).
+    covered_schemes = [
         f
         for f in base.funds
-        if f.kind == "mutual_fund"
+        if f.kind in ("mutual_fund", "etf")
         and f.status in ("covered", "partial")
         and f.disclosure_month is not None
         and (f.share_weight_pct or ZERO) > ZERO
     ]
-    mf_latest_rows = {
+    scheme_latest_rows = {
         f.instrument_id: _latest_month_rows(
             ledger.mf_holdings.get(f.instrument_id, []), as_of=ledger.as_of
         )
-        for f in covered_mf
+        for f in covered_schemes
     }
     overlap_matrix: list[OverlapCell] = []
-    for i in range(len(covered_mf)):
-        a = covered_mf[i]
-        for j in range(len(covered_mf)):
-            b = covered_mf[j]
+    for i in range(len(covered_schemes)):
+        a = covered_schemes[i]
+        for j in range(len(covered_schemes)):
+            b = covered_schemes[j]
             pct, cnt = overlap(
-                mf_latest_rows[a.instrument_id],
-                mf_latest_rows[b.instrument_id],
+                scheme_latest_rows[a.instrument_id],
+                scheme_latest_rows[b.instrument_id],
             )
             overlap_matrix.append(
                 OverlapCell(
@@ -1661,6 +1954,8 @@ def _compute_look_through(
         )
         if ratio_dates
         else None,
+        country_allocation=country_allocation,
+        region_allocation=region_allocation,
     )
 
 
@@ -1705,6 +2000,18 @@ def lookthrough_payload(lt: LookThroughReport) -> dict[str, object]:
                 "via_names": list(u.via_names),
                 "no_isin": u.no_isin,
                 "note": u.note,
+                "country": u.country,
+                "region": u.region,
+                "sources": [
+                    {
+                        "source_kind": s.source_kind,
+                        "instrument_id": s.instrument_id,
+                        "name": s.name,
+                        "value": f"{to_paisa(s.value):.2f}",
+                        "pct_of_company": _pct_text(s.pct_of_company),
+                    }
+                    for s in u.sources
+                ],
             }
             for u in lt.underlying_stocks
         ],
@@ -1732,6 +2039,25 @@ def lookthrough_payload(lt: LookThroughReport) -> dict[str, object]:
                 "trust_units_weight_pct": _pct_text(f.trust_units_weight_pct),
                 "trust_units_value": _money_text(f.trust_units_value),
                 "stocks_count": f.stocks_count,
+                "top_holdings": [
+                    {
+                        "isin": th.isin,
+                        "name": th.name,
+                        "sector": th.sector,
+                        "country": th.country,
+                        "weight_pct": _pct_text(th.weight_pct),
+                        "value": f"{to_paisa(th.value):.2f}",
+                    }
+                    for th in f.top_holdings
+                ],
+                "sector_breakdown": [
+                    {
+                        "label": s.label,
+                        "value": f"{to_paisa(s.value):.2f}",
+                        "pct": _pct_text(s.pct),
+                    }
+                    for s in f.sector_breakdown
+                ],
             }
             for f in lt.funds
         ],
@@ -1772,6 +2098,14 @@ def lookthrough_payload(lt: LookThroughReport) -> dict[str, object]:
         "market_cap_allocation": [
             {"label": s.label, "value": f"{to_paisa(s.value):.2f}", "pct": _pct_text(s.pct)}
             for s in lt.market_cap_allocation
+        ],
+        "country_allocation": [
+            {"label": s.label, "value": f"{to_paisa(s.value):.2f}", "pct": _pct_text(s.pct)}
+            for s in lt.country_allocation
+        ],
+        "region_allocation": [
+            {"label": s.label, "value": f"{to_paisa(s.value):.2f}", "pct": _pct_text(s.pct)}
+            for s in lt.region_allocation
         ],
         "plan_audit": [
             {

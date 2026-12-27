@@ -2313,3 +2313,267 @@ def test_plan_audit_names_what_a_partial_total_leaves_out(tmp_path: Path) -> Non
     assert earlier.estimated_annual_commission_drag is None
     assert earlier.expense_ratio_source is None
     conn.close()
+
+
+# ----------------------------------------------------------------------------------------------
+# X-Ray details: per-company source breakdown, geography, per-fund drill-down, ETF overlap
+# ----------------------------------------------------------------------------------------------
+
+
+def test_xray_sources_geography_drilldown_etf_overlap_and_api_mcp_parity(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Primary")
+    _pan(conn, PAN_B, "Spouse")
+    demat_a = _account(conn, PAN_A, external_id="DEMAT-A", kind="demat")
+    mf_a = _account(conn, PAN_A, external_id="MF-A", kind="mf_folio")
+    mf_b = _account(conn, PAN_B, external_id="MF-B", kind="mf_folio")
+
+    # Direct share held by PAN_A.
+    hdfc = _inst(conn, isin=HDFC, name="HDFC Bank Ltd", ticker="HDFCBANK")
+    _event(conn, demat_a, hdfc, "10")
+    _price(conn, hdfc, "100")  # ₹1,000 direct
+
+    # Mutual fund held by both PAN_A (₹4,000) and PAN_B (₹6,000) -> ₹10,000 total.
+    fund_alpha = _inst(
+        conn,
+        kind="mutual_fund",
+        isin="INF000A09001",
+        name="Alpha Global Flexi Cap - Direct Growth",
+        category="Equity Scheme",
+        sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_a, fund_alpha, "40")
+    _event(conn, mf_b, fund_alpha, "60")
+    _price(conn, fund_alpha, "100")
+
+    # Global ETF held by PAN_A (₹5,000) with disclosure rows across US, DE, NL, JP, CN, and no-ISIN.
+    etf_global = _inst(
+        conn,
+        kind="etf",
+        isin="INF000A09002",
+        name="Global Equity ETF",
+        category="Exchange Traded Funds (ETFs)",
+        sub_category="Equity ETF",
+    )
+    _event(conn, mf_a, etf_global, "50")
+    _price(conn, etf_global, "100")
+
+    # Build 16 holdings in fund_alpha to verify top_holdings cap at 15.
+    with write_tx(conn):
+        alpha_rows = [
+            (HDFC, "HDFC Bank Ltd", "25", "Banking"),
+            ("US5949181045", "Microsoft Corp", "15", "Information Technology"),
+            ("", "Local Unlisted Share", "5", "Industrials"),
+        ]
+        # 13 extra Indian shares (valid INE format) adding up to 55%.
+        for idx in range(13):
+            w = "4" if idx < 12 else "7"
+            alpha_rows.append((f"INE{idx + 1:03d}A01011", f"Extra Co {idx + 1:02d}", w, "Consumer"))
+        for isin, name, weight, sector in alpha_rows:
+            conn.execute(
+                "INSERT INTO mf_portfolio_holdings "
+                "(scheme_id, month, holding_isin, holding_name, weight, asset_type, sector, market_cap, is_hedged, source) "
+                "VALUES (?, '2026-12', ?, ?, ?, 'equity', ?, NULL, 0, 'test')",
+                (fund_alpha, isin, name, weight, sector),
+            )
+
+        etf_rows = [
+            (HDFC, "HDFC Bank Ltd", "30", "Banking"),
+            ("US5949181045", "Microsoft Corp", "20", "Information Technology"),
+            ("DE0007164600", "SAP SE", "15", "Information Technology"),
+            ("NL0010273215", "ASML Holding NV", "15", "Semiconductors"),
+            ("JP3633400001", "Toyota Motor Corp", "10", "Automotive"),
+            ("CNE100000296", "BYD Co Ltd", "10", "Automotive"),
+        ]
+        for isin, name, weight, sector in etf_rows:
+            conn.execute(
+                "INSERT INTO mf_portfolio_holdings "
+                "(scheme_id, month, holding_isin, holding_name, weight, asset_type, sector, market_cap, is_hedged, source) "
+                "VALUES (?, '2026-12', ?, ?, ?, 'equity', ?, NULL, 0, 'test')",
+                (etf_global, isin, name, weight, sector),
+            )
+
+    lt = _report(conn, pan=None)
+    by_isin = {u.isin: u for u in lt.underlying_stocks if not u.no_isin}
+
+    # 1. Per-company sources sum exactly to total_value and track direct + merged multi-PAN funds.
+    hdfc_exp = by_isin[HDFC]
+    assert hdfc_exp.direct_value == Decimal("1000.00")
+    assert hdfc_exp.fund_value == Decimal("4000.00")  # 25% of ₹10,000 + 30% of ₹5,000 = ₹2,500 + ₹1,500
+    assert hdfc_exp.total_value == Decimal("5000.00")
+    assert sum(s.value for s in hdfc_exp.sources) == hdfc_exp.total_value
+    assert [(s.source_kind, s.name, s.value, s.pct_of_company) for s in hdfc_exp.sources] == [
+        ("fund", "Alpha Global Flexi Cap - Direct Growth", Decimal("2500.00"), Decimal("50.0")),
+        ("fund", "Global Equity ETF", Decimal("1500.00"), Decimal("30.0")),
+        ("direct", "HDFC Bank Ltd", Decimal("1000.00"), Decimal("20.0")),
+    ]
+
+    # 2. Geography derived from ISIN prefix; missing ISIN stays Unknown.
+    assert (hdfc_exp.country, hdfc_exp.region) == ("India", "India")
+    assert (by_isin["US5949181045"].country, by_isin["US5949181045"].region) == ("United States", "North America")
+    assert (by_isin["DE0007164600"].country, by_isin["DE0007164600"].region) == ("Germany", "Europe")
+    assert (by_isin["NL0010273215"].country, by_isin["NL0010273215"].region) == ("Netherlands", "Europe")
+    assert (by_isin["JP3633400001"].country, by_isin["JP3633400001"].region) == ("Japan", "Asia-Pacific")
+    assert (by_isin["CNE100000296"].country, by_isin["CNE100000296"].region) == ("China", "Emerging Markets")
+    no_isin_exp = next(u for u in lt.underlying_stocks if u.no_isin)
+    assert (no_isin_exp.country, no_isin_exp.region) == ("Unknown", "Unknown")
+
+    company_total = sum(u.total_value for u in lt.underlying_stocks)
+    assert sum(s.value for s in lt.country_allocation) == company_total
+    assert sum(s.value for s in lt.region_allocation) == company_total
+    countries = {s.label: s.value for s in lt.country_allocation}
+    assert countries["Germany"] == Decimal("750.00")
+    assert countries["Netherlands"] == Decimal("750.00")
+    assert countries["Japan"] == Decimal("500.00")
+    assert countries["China"] == Decimal("500.00")
+    assert countries["Unknown"] == Decimal("500.00")
+    regions = {s.label: s.value for s in lt.region_allocation}
+    assert regions["Europe"] == Decimal("1500.00")
+
+    # 3. Per-fund top_holdings capped at 15, merged across PANs, with sector_breakdown.
+    funds_by_id = {f.instrument_id: f for f in lt.funds}
+    alpha_lt = funds_by_id[fund_alpha]
+    assert alpha_lt.stocks_count == 16
+    assert len(alpha_lt.top_holdings) == 15
+    assert alpha_lt.top_holdings[0].isin == HDFC
+    assert alpha_lt.top_holdings[0].value == Decimal("2500.00")
+    assert alpha_lt.top_holdings[0].weight_pct == Decimal("25.0")
+    alpha_sectors = {s.label: s.value for s in alpha_lt.sector_breakdown}
+    assert alpha_sectors["Banking"] == Decimal("2500.00")
+    assert alpha_sectors["Information Technology"] == Decimal("1500.00")
+    assert alpha_sectors["Consumer"] == Decimal("5500.00")
+
+    etf_lt = funds_by_id[etf_global]
+    assert len(etf_lt.top_holdings) == 6
+    assert etf_lt.top_holdings[0].isin == HDFC
+    assert etf_lt.top_holdings[0].value == Decimal("1500.00")
+    etf_sectors = {s.label: s.value for s in etf_lt.sector_breakdown}
+    assert etf_sectors["Information Technology"] == Decimal("1750.00")
+
+    # 4. ETF participates in overlap_matrix alongside mutual funds.
+    pair = next(
+        c for c in lt.overlap_matrix if c.scheme_a_id == fund_alpha and c.scheme_b_id == etf_global
+    )
+    # Shared: HDFC min(25, 30)=25 + MSFT min(15, 20)=15 => 40.0%
+    assert pair.overlap_pct == Decimal("40.0")
+    assert pair.common_stocks == 2
+
+    # 5. REST API and MCP return identical new fields.
+    with _client(cfg, conn) as client:
+        api = client.get("/api/analytics/look-through").json()
+    mcp = _mcp(cfg, "get_look_through", {"top_n": 100})
+    assert api["country_allocation"] == mcp["country_allocation"]
+    assert api["region_allocation"] == mcp["region_allocation"]
+    assert api["underlying_stocks"] == mcp["underlying_stocks"]
+    assert api["funds"] == mcp["funds"]
+    assert api["overlap_matrix"] == mcp["overlap_matrix"]
+    conn.close()
+
+
+def test_direct_equity_geography_fallback_when_isin_missing(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Primary")
+    demat = _account(conn, PAN_A, external_id="DEMAT-1", kind="demat")
+    us_acc = _account(conn, PAN_A, external_id="US-1", kind="broker", institution="Sample US Broker")
+    mf_acc = _account(conn, PAN_A, external_id="MF-1", kind="mf_folio")
+
+    with write_tx(conn):
+        # Ticker-only US share (USD, no ISIN, no exchange) -> United States / North America
+        us_no_isin = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+                "VALUES ('equity', NULL, 'ACME', NULL, 'Acme Corp US', 'USD')"
+            ).lastrowid
+        )
+        # USD-traded ADR with valid non-US ISIN -> valid ISIN wins (Netherlands / Europe)
+        asml_usd = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+                "VALUES ('equity', 'NL0010273215', 'ASML', 'NASDAQ', 'ASML Holding ADR', 'USD')"
+            ).lastrowid
+        )
+        # Indian share with NSE exchange and no ISIN -> India / India
+        in_no_isin = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+                "VALUES ('equity', NULL, 'LOCALIN', 'NSE', 'Local India Co', 'INR')"
+            ).lastrowid
+        )
+        # Fund with a disclosure row lacking an ISIN -> stays Unknown
+        fund = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name, category, sub_category, currency) "
+                "VALUES ('mutual_fund', 'INF000A09099', 'Sample Equity Fund - Direct Growth', "
+                "'Equity Scheme', 'Flexi Cap Fund', 'INR')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO fx_rates (base, quote, as_of, source, rate) "
+            "VALUES ('USD', 'INR', ?, 'manual', '85.00')",
+            (TODAY.isoformat(),),
+        )
+        conn.execute(
+            "INSERT INTO ledger_events "
+            "(event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+            "VALUES ('BUY', ?, ?, '2025-01-10', '10', '10', '100', '0', 'USD', 'manual', 'fx-1', 0, '{}', ?)",
+            (us_acc, us_no_isin, f"{TODAY.isoformat()}T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO ledger_events "
+            "(event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+            "VALUES ('BUY', ?, ?, '2025-01-10', '1', '100', '100', '0', 'USD', 'manual', 'fx-2', 0, '{}', ?)",
+            (us_acc, asml_usd, f"{TODAY.isoformat()}T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
+            "VALUES (?, ?, 'yahoo', '10', NULL, 'USD')",
+            (us_no_isin, TODAY.isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
+            "VALUES (?, ?, 'yahoo', '100', NULL, 'USD')",
+            (asml_usd, TODAY.isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO mf_portfolio_holdings "
+            "(scheme_id, month, holding_isin, holding_name, weight, asset_type, sector, market_cap, is_hedged, source) "
+            "VALUES (?, '2026-12', '', 'Unlisted Fund Row', '100', 'equity', NULL, NULL, 0, 'test')",
+            (fund,),
+        )
+
+    _event(conn, demat, in_no_isin, "5", "100")
+    _price(conn, in_no_isin, "100")
+    _event(conn, mf_acc, fund, "10", "100")
+    _price(conn, fund, "100")
+
+    lt = _report(conn, pan=PAN_A)
+    by_name = {u.name: u for u in lt.underlying_stocks}
+    assert (by_name["Acme Corp US"].country, by_name["Acme Corp US"].region) == (
+        "United States",
+        "North America",
+    )
+    assert (by_name["ASML Holding ADR"].country, by_name["ASML Holding ADR"].region) == (
+        "Netherlands",
+        "Europe",
+    )
+    assert (by_name["Local India Co"].country, by_name["Local India Co"].region) == (
+        "India",
+        "India",
+    )
+    assert (by_name["Unlisted Fund Row"].country, by_name["Unlisted Fund Row"].region) == (
+        "Unknown",
+        "Unknown",
+    )
+
+    countries = {s.label: s.value for s in lt.country_allocation}
+    assert countries["United States"] == Decimal("8500.00")
+    assert countries["Netherlands"] == Decimal("8500.00")
+    assert countries["India"] == Decimal("500.00")
+    assert countries["Unknown"] == Decimal("1000.00")
+
+    regions = {s.label: s.value for s in lt.region_allocation}
+    assert regions["North America"] == Decimal("8500.00")
+    assert regions["Europe"] == Decimal("8500.00")
+    assert regions["India"] == Decimal("500.00")
+    assert regions["Unknown"] == Decimal("1000.00")
+    conn.close()

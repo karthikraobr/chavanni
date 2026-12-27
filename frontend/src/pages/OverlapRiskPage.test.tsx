@@ -1,9 +1,12 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../api/schema";
+import { pickOption } from "../test/select";
 import { OverlapRiskPage } from "./OverlapRiskPage";
 
-vi.mock("../charts/LedgerChart", () => ({ LedgerChart: () => null }));
+vi.mock("../charts/LedgerChart", () => ({
+  LedgerChart: ({ title }: { title: string }) => <div data-testid="ledger-chart">{title}</div>,
+}));
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 type PlanAuditRowDto = components["schemas"]["PlanAuditRowDto"];
@@ -42,6 +45,8 @@ function lookThrough(plan: Partial<LookThroughResponse>): LookThroughResponse {
     asset_allocation: [],
     sector_allocation: [],
     market_cap_allocation: [],
+    country_allocation: [],
+    region_allocation: [],
     plan_audit: [],
     regular_plan_value: "0.00",
     estimated_annual_commission_drag: null,
@@ -161,5 +166,278 @@ describe("OverlapRiskPage holdings without a value", () => {
 
     expect(container.textContent).toContain("+ 2 with no price (value unknown)");
     expect(container.textContent).toContain("+ 1 with no exchange rate (value unknown)");
+  });
+});
+
+describe("OverlapRiskPage X-Ray details", () => {
+  it("shows the largest single company KPI card", () => {
+    page({
+      underlying_stocks: [
+        {
+          isin: "INE040A01034",
+          name: "HDFC Bank Ltd",
+          sector: "Financial Services",
+          market_cap: "Large Cap",
+          direct_value: "1000.00",
+          fund_value: "2000.00",
+          total_value: "3000.00",
+          direct_pct: "20.0",
+          fund_pct: "40.0",
+          total_pct: "60.0",
+          via_names: ["Sample Flexi Cap"],
+          no_isin: false,
+          note: null,
+          country: "India",
+          region: "India",
+          sources: [
+            {
+              source_kind: "fund",
+              instrument_id: 2,
+              name: "Sample Flexi Cap",
+              value: "2000.00",
+              pct_of_company: "66.7",
+            },
+            {
+              source_kind: "direct",
+              instrument_id: 1,
+              name: "HDFC Bank Ltd",
+              value: "1000.00",
+              pct_of_company: "33.3",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(screen.getByText("Largest Single Company")).toBeTruthy();
+    expect(screen.getByText("HDFC Bank Ltd · India")).toBeTruthy();
+  });
+
+  it("expands a company row to reveal per-source values and masks them in privacy mode", () => {
+    const sampleData: Partial<LookThroughResponse> = {
+      underlying_stocks: [
+        {
+          isin: "INE040A01034",
+          name: "HDFC Bank Ltd",
+          sector: "Financial Services",
+          market_cap: "Large Cap",
+          direct_value: "1000.00",
+          fund_value: "2500.00",
+          total_value: "3500.00",
+          direct_pct: "28.6",
+          fund_pct: "71.4",
+          total_pct: "100.0",
+          via_names: ["Alpha Fund"],
+          no_isin: false,
+          note: null,
+          country: "India",
+          region: "India",
+          sources: [
+            {
+              source_kind: "fund",
+              instrument_id: 10,
+              name: "Alpha Fund",
+              value: "2500.00",
+              pct_of_company: "71.4",
+            },
+            {
+              source_kind: "direct",
+              instrument_id: 1,
+              name: "HDFC Bank Ltd",
+              value: "1000.00",
+              pct_of_company: "28.6",
+            },
+          ],
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <OverlapRiskPage data={lookThrough(sampleData)} privacy={false} themeKey="light" />
+    );
+
+    const companyRow = screen.getByRole("row", { name: /HDFC Bank Ltd/ });
+    fireEvent.click(companyRow);
+
+    const breakdown = screen.getByTestId("company-source-breakdown");
+    expect(breakdown.textContent).toContain("Alpha Fund");
+    expect(breakdown.textContent).toContain("Direct holding");
+    expect(breakdown.textContent).toContain("₹2,500.00");
+    expect(breakdown.textContent).toContain("₹1,000.00");
+    expect(breakdown.textContent).toContain("71.4% of exposure");
+
+    rerender(<OverlapRiskPage data={lookThrough(sampleData)} privacy={true} themeKey="light" />);
+    const maskedBreakdown = screen.getByTestId("company-source-breakdown");
+    expect(maskedBreakdown.textContent).not.toMatch(/₹\d/);
+    expect(maskedBreakdown.textContent).toContain("71.4% of exposure");
+  });
+
+  it("switches between funds/ETFs in FundDrilldown and masks rupee stakes in privacy mode", async () => {
+    const sampleFunds: LookThroughResponse["funds"] = [
+      {
+        instrument_id: 10,
+        name: "Alpha Equity Fund",
+        isin: "INF000A01001",
+        kind: "mutual_fund",
+        asset_class: "equity",
+        asset_class_source: "amfi",
+        market_value: "10000.00",
+        status: "covered",
+        reason_code: null,
+        reason_label: null,
+        reason_detail: null,
+        disclosure_month: "2026-12",
+        disclosure_source: "test",
+        listed_weight_pct: "100.0",
+        covered_value: "10000.00",
+        uncovered_value: "0.00",
+        share_weight_pct: "100.0",
+        not_in_shares_weight_pct: "0.0",
+        not_in_shares_value: "0.00",
+        trust_units_weight_pct: "0.0",
+        trust_units_value: "0.00",
+        stocks_count: 1,
+        top_holdings: [
+          {
+            isin: "INE040A01034",
+            name: "HDFC Bank Ltd",
+            sector: "Financial Services",
+            country: "India",
+            weight_pct: "60.0",
+            value: "6000.00",
+          },
+        ],
+        sector_breakdown: [
+          { label: "Financial Services", value: "6000.00", pct: "60.0" },
+        ],
+      },
+      {
+        instrument_id: 20,
+        name: "Global Tech ETF",
+        isin: "INF000A01002",
+        kind: "etf",
+        asset_class: "equity",
+        asset_class_source: "amfi",
+        market_value: "5000.00",
+        status: "covered",
+        reason_code: null,
+        reason_label: null,
+        reason_detail: null,
+        disclosure_month: "2026-12",
+        disclosure_source: "test",
+        listed_weight_pct: "100.0",
+        covered_value: "5000.00",
+        uncovered_value: "0.00",
+        share_weight_pct: "100.0",
+        not_in_shares_weight_pct: "0.0",
+        not_in_shares_value: "0.00",
+        trust_units_weight_pct: "0.0",
+        trust_units_value: "0.00",
+        stocks_count: 1,
+        top_holdings: [
+          {
+            isin: "US5949181045",
+            name: "Microsoft Corp",
+            sector: "Information Technology",
+            country: "United States",
+            weight_pct: "100.0",
+            value: "5000.00",
+          },
+        ],
+        sector_breakdown: [
+          { label: "Information Technology", value: "5000.00", pct: "100.0" },
+        ],
+      },
+    ];
+
+    const { rerender } = render(
+      <OverlapRiskPage
+        data={lookThrough({ funds: sampleFunds })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+
+    const drilldown = screen.getByTestId("fund-drilldown");
+    expect(drilldown.textContent).toContain("HDFC Bank Ltd");
+    expect(drilldown.textContent).toContain("₹6,000");
+
+    await pickOption(
+      screen.getByRole("combobox", { name: "Select fund or ETF to inspect" }),
+      /Global Tech ETF/
+    );
+
+    expect(drilldown.textContent).toContain("Microsoft Corp");
+    expect(drilldown.textContent).toContain("United States");
+    expect(drilldown.textContent).toContain("₹5,000");
+
+    rerender(
+      <OverlapRiskPage
+        data={lookThrough({ funds: sampleFunds })}
+        privacy={true}
+        themeKey="light"
+      />
+    );
+    expect(screen.getByTestId("fund-drilldown").textContent).not.toMatch(/₹\d/);
+  });
+
+  it("toggles OverlapMatrix between Matrix and ranked Top pairs view", () => {
+    page({
+      overlap_matrix: [
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Fund Alpha",
+          scheme_b_id: 1,
+          scheme_b_name: "Fund Alpha",
+          overlap_pct: "100.0",
+          common_stocks: 10,
+        },
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Fund Alpha",
+          scheme_b_id: 2,
+          scheme_b_name: "Fund Beta",
+          overlap_pct: "45.0",
+          common_stocks: 5,
+        },
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Fund Alpha",
+          scheme_b_id: 3,
+          scheme_b_name: "ETF Gamma",
+          overlap_pct: "25.0",
+          common_stocks: 3,
+        },
+        {
+          scheme_a_id: 2,
+          scheme_a_name: "Fund Beta",
+          scheme_b_id: 3,
+          scheme_b_name: "ETF Gamma",
+          overlap_pct: "10.0",
+          common_stocks: 1,
+        },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Top pairs" }));
+    const pairsTable = screen.getByTestId("overlap-pairs-table");
+    const rows = pairsTable.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].textContent).toContain("45.0%");
+    expect(rows[1].textContent).toContain("25.0%");
+    expect(rows[2].textContent).toContain("10.0%");
+  });
+
+  it("renders Region and Country charts when geography allocations are present", () => {
+    page({
+      region_allocation: [{ label: "India", value: "700.00", pct: "70.0" }],
+      country_allocation: [
+        { label: "India", value: "700.00", pct: "70.0" },
+        { label: "United States", value: "300.00", pct: "30.0" },
+      ],
+    });
+
+    expect(screen.getByText("Look-through Region Exposure")).toBeTruthy();
+    expect(screen.getByText("Look-through Country Exposure")).toBeTruthy();
   });
 });

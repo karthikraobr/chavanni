@@ -6,6 +6,7 @@ import { EmptyState } from "../components/common/EmptyState";
 import { InfoTip } from "../components/common/InfoTip";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
+import { FundDrilldown } from "../components/overlap/FundDrilldown";
 import { FundLookThroughTable } from "../components/overlap/FundLookThroughTable";
 import { OverlapMatrix } from "../components/overlap/OverlapMatrix";
 import { PlanAuditTable } from "../components/overlap/PlanAuditTable";
@@ -14,6 +15,46 @@ import { UnderlyingStocksTable } from "../components/overlap/UnderlyingStocksTab
 import { Badge, Button, buttonClass, Callout, Card, type Tone } from "../components/ui";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
+type BreakdownSliceDto = components["schemas"]["BreakdownSliceDto"];
+type ChartTokens = ReturnType<typeof import("../charts/theme").readChartTokens>;
+
+function buildHorizontalBarOption(
+  slices: BreakdownSliceDto[],
+  colorKey: "main" | "compare",
+  gridLeft: number,
+  barMaxWidth: number
+) {
+  return (tokens: ChartTokens) => {
+    const ordered = slices.slice().reverse();
+    return {
+      tooltip: {
+        trigger: "axis" as const,
+        backgroundColor: tokens.surfaceRaised,
+        borderColor: tokens.rule,
+        textStyle: { color: tokens.ink, fontSize: 12 },
+      },
+      grid: { left: gridLeft, right: 38, top: 10, bottom: 24 },
+      xAxis: {
+        type: "value" as const,
+        axisLabel: { color: tokens.inkMuted, fontSize: 11, formatter: "{value}%" },
+        splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
+      },
+      yAxis: {
+        type: "category" as const,
+        data: ordered.map((s) => s.label),
+        axisLabel: { color: tokens.ink, fontSize: 11 },
+      },
+      series: [
+        {
+          type: "bar" as const,
+          data: ordered.map((s) => Number(s.pct)),
+          itemStyle: { color: tokens[colorKey], borderRadius: [0, 4, 4, 0] },
+          barMaxWidth,
+        },
+      ],
+    };
+  };
+}
 
 export interface OverlapRiskPageProps {
   data: LookThroughResponse;
@@ -33,72 +74,35 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   const [syncingMf, setSyncingMf] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const sectorOption = useMemo(
-    () => (tokens: ReturnType<typeof import("../charts/theme").readChartTokens>) => {
-      const top = data.sector_allocation.slice(0, 8).reverse();
-      return {
-        tooltip: {
-          trigger: "axis" as const,
-          backgroundColor: tokens.surfaceRaised,
-          borderColor: tokens.rule,
-          textStyle: { color: tokens.ink, fontSize: 12 },
-        },
-        grid: { left: 138, right: 38, top: 10, bottom: 24 },
-        xAxis: {
-          type: "value" as const,
-          axisLabel: { color: tokens.inkMuted, fontSize: 11, formatter: "{value}%" },
-          splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-        },
-        yAxis: {
-          type: "category" as const,
-          data: top.map((s) => s.label),
-          axisLabel: { color: tokens.ink, fontSize: 11 },
-        },
-        series: [
-          {
-            type: "bar" as const,
-            data: top.map((s) => Number(s.pct)),
-            itemStyle: { color: tokens.main, borderRadius: [0, 4, 4, 0] },
-            barMaxWidth: 18,
-          },
-        ],
-      };
-    },
+    () => buildHorizontalBarOption(data.sector_allocation.slice(0, 8), "main", 138, 18),
     [data.sector_allocation]
   );
 
   const capOption = useMemo(
-    () => (tokens: ReturnType<typeof import("../charts/theme").readChartTokens>) => {
-      const slices = data.market_cap_allocation.slice().reverse();
-      return {
-        tooltip: {
-          trigger: "axis" as const,
-          backgroundColor: tokens.surfaceRaised,
-          borderColor: tokens.rule,
-          textStyle: { color: tokens.ink, fontSize: 12 },
-        },
-        grid: { left: 110, right: 38, top: 10, bottom: 24 },
-        xAxis: {
-          type: "value" as const,
-          axisLabel: { color: tokens.inkMuted, fontSize: 11, formatter: "{value}%" },
-          splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-        },
-        yAxis: {
-          type: "category" as const,
-          data: slices.map((s) => s.label),
-          axisLabel: { color: tokens.ink, fontSize: 11 },
-        },
-        series: [
-          {
-            type: "bar" as const,
-            data: slices.map((s) => Number(s.pct)),
-            itemStyle: { color: tokens.compare, borderRadius: [0, 4, 4, 0] },
-            barMaxWidth: 20,
-          },
-        ],
-      };
-    },
+    () => buildHorizontalBarOption(data.market_cap_allocation, "compare", 110, 20),
     [data.market_cap_allocation]
   );
+
+  const regionAllocation = useMemo(
+    () => data.region_allocation ?? [],
+    [data.region_allocation]
+  );
+  const countryAllocation = useMemo(
+    () => data.country_allocation ?? [],
+    [data.country_allocation]
+  );
+
+  const regionOption = useMemo(
+    () => buildHorizontalBarOption(regionAllocation.slice(0, 8), "main", 120, 20),
+    [regionAllocation]
+  );
+
+  const countryOption = useMemo(
+    () => buildHorizontalBarOption(countryAllocation.slice(0, 10), "compare", 126, 18),
+    [countryAllocation]
+  );
+
+  const topCompany = data.underlying_stocks[0] ?? null;
 
   const effNum = data.effective_stocks ? Number(data.effective_stocks) : null;
   const effHealth: { label: string; tone: Tone } | null =
@@ -254,7 +258,7 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
       </Card>
 
       {/* Headline Metrics */}
-      <div className="cv-stats grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="cv-stats grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <Card className="p-4 space-y-1">
           <div className="text-xs label-case tracking-wider font-semibold text-ink-muted">
             Covered Value
@@ -307,6 +311,27 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
           <div className="text-xs text-ink-muted">Of company exposure</div>
         </Card>
 
+        <Card className="p-4 space-y-1 min-w-0">
+          <div className="text-xs label-case tracking-wider font-semibold text-ink-muted">
+            Largest Single Company
+          </div>
+          <div className="text-xl font-semibold">
+            {topCompany ? `${topCompany.total_pct}%` : "—"}
+          </div>
+          <div
+            className="text-xs text-ink-muted truncate"
+            title={topCompany?.name ?? undefined}
+          >
+            {topCompany
+              ? `${topCompany.name}${
+                  topCompany.country && topCompany.country !== "Unknown"
+                    ? ` · ${topCompany.country}`
+                    : ""
+                }`
+              : "No company exposures"}
+          </div>
+        </Card>
+
         <Card className="p-4 space-y-1">
           <div className="text-xs label-case tracking-wider font-semibold text-ink-muted">
             Regular-plan extra cost / yr
@@ -344,6 +369,8 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
 
       {data.funds.length > 0 && <FundLookThroughTable data={data} privacy={privacy} />}
 
+      <FundDrilldown data={data} privacy={privacy} />
+
       {/* Sector & Market-Cap Horizontal Bars */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <LedgerChart
@@ -375,6 +402,39 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
           ])}
         />
       </div>
+
+      {(regionAllocation.length > 0 || countryAllocation.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <LedgerChart
+            title="Look-through Region Exposure"
+            ariaSummary="Horizontal bar chart of look-through company region exposure."
+            height={235}
+            headingLevel={2}
+            themeKey={themeKey}
+            buildOption={regionOption}
+            tableHeaders={["Region", "Value (₹)", "Weight %"]}
+            tableRows={regionAllocation.map((s) => [
+              s.label,
+              privacy ? "₹ •••••" : Number(s.value).toLocaleString("en-IN"),
+              `${s.pct}%`,
+            ])}
+          />
+          <LedgerChart
+            title="Look-through Country Exposure"
+            ariaSummary="Horizontal bar chart of look-through company country exposure."
+            height={235}
+            headingLevel={2}
+            themeKey={themeKey}
+            buildOption={countryOption}
+            tableHeaders={["Country", "Value (₹)", "Weight %"]}
+            tableRows={countryAllocation.slice(0, 10).map((s) => [
+              s.label,
+              privacy ? "₹ •••••" : Number(s.value).toLocaleString("en-IN"),
+              `${s.pct}%`,
+            ])}
+          />
+        </div>
+      )}
 
       {/* Empty-disclosures prompt when user holds MFs whose disclosures haven't been synced */}
       {mfNoDisclosure.length > 0 && (
