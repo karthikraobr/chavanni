@@ -193,6 +193,24 @@ _ISIN_GEOGRAPHY: dict[str, tuple[str, str]] = {
 }
 
 
+_EXCHANGE_GEOGRAPHY: dict[str, tuple[str, str]] = {
+    "NSE": ("India", "India"),
+    "BSE": ("India", "India"),
+    "NYSE": ("United States", "North America"),
+    "NASDAQ": ("United States", "North America"),
+    "AMEX": ("United States", "North America"),
+    "ARCA": ("United States", "North America"),
+    "BATS": ("United States", "North America"),
+    "US": ("United States", "North America"),
+    "XETRA": ("Germany", "Europe"),
+    "FRA": ("Germany", "Europe"),
+    "GETTEX": ("Germany", "Europe"),
+    "STU": ("Germany", "Europe"),
+    "MUN": ("Germany", "Europe"),
+    "LSE": ("United Kingdom", "Europe"),
+}
+
+
 def _isin_geography(isin: str | None, *, no_isin: bool = False) -> tuple[str, str]:
     """Return (country, region) derived from a valid ISIN's ISO 3166-1 alpha-2 prefix."""
     if no_isin:
@@ -201,6 +219,25 @@ def _isin_geography(isin: str | None, *, no_isin: bool = False) -> tuple[str, st
     if not code:
         return ("Unknown", "Unknown")
     return _ISIN_GEOGRAPHY.get(code[:2], (code[:2], "Other"))
+
+
+def _direct_equity_geography(
+    isin: str | None,
+    *,
+    no_isin: bool,
+    exchange: str | None,
+    currency: str | None,
+) -> tuple[str, str]:
+    """Return (country, region) for a direct share: valid ISIN, then exchange, then USD."""
+    country, region = _isin_geography(isin, no_isin=no_isin)
+    if country != "Unknown":
+        return (country, region)
+    exch = (exchange or "").strip().upper()
+    if exch in _EXCHANGE_GEOGRAPHY:
+        return _EXCHANGE_GEOGRAPHY[exch]
+    if (currency or "").strip().upper() == "USD":
+        return ("United States", "North America")
+    return ("Unknown", "Unknown")
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +403,8 @@ class _ExposureAcc:
     via_names: set[str] = field(default_factory=set)
     no_isin: bool = False
     note: str | None = None
+    country: str | None = None
+    region: str | None = None
     source_values: dict[tuple[str, int | None, str], Decimal] = field(default_factory=dict)
 
 
@@ -797,7 +836,11 @@ def _analyze_base(
         no_isin: bool = False,
         note: str | None = None,
         via: str | None = None,
+        country: str | None = None,
+        region: str | None = None,
     ) -> _ExposureAcc:
+        known_country = country if country and country != "Unknown" else None
+        known_region = region if known_country else None
         acc = exposures.get(key)
         if acc is None:
             acc = _ExposureAcc(
@@ -808,6 +851,8 @@ def _analyze_base(
                 market_cap=_clean_meta(market_cap),
                 no_isin=no_isin,
                 note=note,
+                country=known_country,
+                region=known_region,
             )
             exposures[key] = acc
         else:
@@ -817,6 +862,9 @@ def _analyze_base(
                 acc.market_cap = _clean_meta(market_cap)
             if note and not acc.note:
                 acc.note = note
+            if acc.country is None and known_country is not None:
+                acc.country = known_country
+                acc.region = known_region
         if via:
             acc.via_names.add(via)
         return acc
@@ -927,6 +975,13 @@ def _analyze_base(
                     label_isin = raw_isin
                     no_isin = True
                     note = "No readable ISIN; shown on its own row and not merged by name."
+                inst = ledger.instruments.get(h.instrument_id)
+                dir_country, dir_region = _direct_equity_geography(
+                    label_isin,
+                    no_isin=no_isin,
+                    exchange=inst.exchange if inst else None,
+                    currency=inst.currency if inst else None,
+                )
                 acc = _exposure(
                     key,
                     isin=label_isin,
@@ -935,6 +990,8 @@ def _analyze_base(
                     market_cap=h.market_cap,
                     no_isin=no_isin,
                     note=note,
+                    country=dir_country,
+                    region=dir_region,
                 )
                 acc.direct_value += value
                 src_key = ("direct", h.instrument_id, h.name)
@@ -1443,6 +1500,8 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
                     via_names=set(acc.via_names),
                     no_isin=acc.no_isin,
                     note=acc.note,
+                    country=acc.country,
+                    region=acc.region,
                     source_values=dict(acc.source_values),
                 )
             else:
@@ -1452,6 +1511,9 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
                 prev.sector = prev.sector or acc.sector
                 prev.market_cap = prev.market_cap or acc.market_cap
                 prev.note = prev.note or acc.note
+                if (not prev.country or prev.country == "Unknown") and acc.country and acc.country != "Unknown":
+                    prev.country = acc.country
+                    prev.region = acc.region
                 for skey, sval in acc.source_values.items():
                     prev.source_values[skey] = prev.source_values.get(skey, ZERO) + sval
     return _BaseAnalysis(
@@ -1703,7 +1765,10 @@ def _compute_look_through(
     company_total = sum((val for _, val in exposure_values), ZERO)
     underlying: list[UnderlyingExposure] = []
     for acc, total_val in exposure_values:
-        country, region = _isin_geography(acc.isin, no_isin=acc.no_isin)
+        if acc.country and acc.country != "Unknown":
+            country, region = acc.country, acc.region or "Other"
+        else:
+            country, region = _isin_geography(acc.isin, no_isin=acc.no_isin)
         sources = tuple(
             ExposureSource(
                 source_kind=skind,

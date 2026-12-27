@@ -2468,3 +2468,112 @@ def test_xray_sources_geography_drilldown_etf_overlap_and_api_mcp_parity(tmp_pat
     assert api["funds"] == mcp["funds"]
     assert api["overlap_matrix"] == mcp["overlap_matrix"]
     conn.close()
+
+
+def test_direct_equity_geography_fallback_when_isin_missing(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Primary")
+    demat = _account(conn, PAN_A, external_id="DEMAT-1", kind="demat")
+    us_acc = _account(conn, PAN_A, external_id="US-1", kind="broker", institution="Sample US Broker")
+    mf_acc = _account(conn, PAN_A, external_id="MF-1", kind="mf_folio")
+
+    with write_tx(conn):
+        # Ticker-only US share (USD, no ISIN, no exchange) -> United States / North America
+        us_no_isin = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+                "VALUES ('equity', NULL, 'ACME', NULL, 'Acme Corp US', 'USD')"
+            ).lastrowid
+        )
+        # USD-traded ADR with valid non-US ISIN -> valid ISIN wins (Netherlands / Europe)
+        asml_usd = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+                "VALUES ('equity', 'NL0010273215', 'ASML', 'NASDAQ', 'ASML Holding ADR', 'USD')"
+            ).lastrowid
+        )
+        # Indian share with NSE exchange and no ISIN -> India / India
+        in_no_isin = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+                "VALUES ('equity', NULL, 'LOCALIN', 'NSE', 'Local India Co', 'INR')"
+            ).lastrowid
+        )
+        # Fund with a disclosure row lacking an ISIN -> stays Unknown
+        fund = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name, category, sub_category, currency) "
+                "VALUES ('mutual_fund', 'INF000A09099', 'Sample Equity Fund - Direct Growth', "
+                "'Equity Scheme', 'Flexi Cap Fund', 'INR')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO fx_rates (base, quote, as_of, source, rate) "
+            "VALUES ('USD', 'INR', ?, 'manual', '85.00')",
+            (TODAY.isoformat(),),
+        )
+        conn.execute(
+            "INSERT INTO ledger_events "
+            "(event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+            "VALUES ('BUY', ?, ?, '2025-01-10', '10', '10', '100', '0', 'USD', 'manual', 'fx-1', 0, '{}', ?)",
+            (us_acc, us_no_isin, f"{TODAY.isoformat()}T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO ledger_events "
+            "(event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+            "VALUES ('BUY', ?, ?, '2025-01-10', '1', '100', '100', '0', 'USD', 'manual', 'fx-2', 0, '{}', ?)",
+            (us_acc, asml_usd, f"{TODAY.isoformat()}T00:00:00+00:00"),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
+            "VALUES (?, ?, 'yahoo', '10', NULL, 'USD')",
+            (us_no_isin, TODAY.isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
+            "VALUES (?, ?, 'yahoo', '100', NULL, 'USD')",
+            (asml_usd, TODAY.isoformat()),
+        )
+        conn.execute(
+            "INSERT INTO mf_portfolio_holdings "
+            "(scheme_id, month, holding_isin, holding_name, weight, asset_type, sector, market_cap, is_hedged, source) "
+            "VALUES (?, '2026-12', '', 'Unlisted Fund Row', '100', 'equity', NULL, NULL, 0, 'test')",
+            (fund,),
+        )
+
+    _event(conn, demat, in_no_isin, "5", "100")
+    _price(conn, in_no_isin, "100")
+    _event(conn, mf_acc, fund, "10", "100")
+    _price(conn, fund, "100")
+
+    lt = _report(conn, pan=PAN_A)
+    by_name = {u.name: u for u in lt.underlying_stocks}
+    assert (by_name["Acme Corp US"].country, by_name["Acme Corp US"].region) == (
+        "United States",
+        "North America",
+    )
+    assert (by_name["ASML Holding ADR"].country, by_name["ASML Holding ADR"].region) == (
+        "Netherlands",
+        "Europe",
+    )
+    assert (by_name["Local India Co"].country, by_name["Local India Co"].region) == (
+        "India",
+        "India",
+    )
+    assert (by_name["Unlisted Fund Row"].country, by_name["Unlisted Fund Row"].region) == (
+        "Unknown",
+        "Unknown",
+    )
+
+    countries = {s.label: s.value for s in lt.country_allocation}
+    assert countries["United States"] == Decimal("8500.00")
+    assert countries["Netherlands"] == Decimal("8500.00")
+    assert countries["India"] == Decimal("500.00")
+    assert countries["Unknown"] == Decimal("1000.00")
+
+    regions = {s.label: s.value for s in lt.region_allocation}
+    assert regions["North America"] == Decimal("8500.00")
+    assert regions["Europe"] == Decimal("8500.00")
+    assert regions["India"] == Decimal("500.00")
+    assert regions["Unknown"] == Decimal("1000.00")
+    conn.close()
