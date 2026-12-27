@@ -5463,6 +5463,22 @@ export interface components {
             /** Newest Date */
             newest_date: string;
         };
+        /** ExposureSourceDto */
+        ExposureSourceDto: {
+            /**
+             * Source Kind
+             * @description direct or fund.
+             */
+            source_kind: string;
+            /** Instrument Id */
+            instrument_id: number | null;
+            /** Name */
+            name: string;
+            /** Value */
+            value: string;
+            /** Pct Of Company */
+            pct_of_company: string;
+        };
         /** ExtAppRunRequest */
         ExtAppRunRequest: {
             /**
@@ -5976,6 +5992,31 @@ export interface components {
             trust_units_value: string | null;
             /** Stocks Count */
             stocks_count: number;
+            /**
+             * Top Holdings
+             * @description Top disclosed company holdings inside this fund or ETF, with scaled weight and rupee stake.
+             */
+            top_holdings?: components["schemas"]["FundTopHoldingDto"][];
+            /**
+             * Sector Breakdown
+             * @description Sector breakdown of disclosed company holdings inside this fund or ETF.
+             */
+            sector_breakdown?: components["schemas"]["BreakdownSliceDto"][];
+        };
+        /** FundTopHoldingDto */
+        FundTopHoldingDto: {
+            /** Isin */
+            isin: string | null;
+            /** Name */
+            name: string;
+            /** Sector */
+            sector: string;
+            /** Country */
+            country: string;
+            /** Weight Pct */
+            weight_pct: string;
+            /** Value */
+            value: string;
         };
         /** FxRateEntryDto */
         FxRateEntryDto: {
@@ -7514,6 +7555,10 @@ export interface components {
             sector_allocation: components["schemas"]["BreakdownSliceDto"][];
             /** Market Cap Allocation */
             market_cap_allocation: components["schemas"]["BreakdownSliceDto"][];
+            /** Country Allocation */
+            country_allocation?: components["schemas"]["BreakdownSliceDto"][];
+            /** Region Allocation */
+            region_allocation?: components["schemas"]["BreakdownSliceDto"][];
             /** Plan Audit */
             plan_audit: components["schemas"]["PlanAuditRowDto"][];
             /**
@@ -11461,6 +11506,23 @@ export interface components {
              * @description Plain note, for example a missing ISIN.
              */
             note?: string | null;
+            /**
+             * Country
+             * @description Country derived from the ISIN prefix; Unknown when absent or unrecognized.
+             * @default Unknown
+             */
+            country: string;
+            /**
+             * Region
+             * @description Region derived from the ISIN prefix; Unknown when absent or unrecognized.
+             * @default Unknown
+             */
+            region: string;
+            /**
+             * Sources
+             * @description Per-source value breakdown summing to total_value (direct holding and each fund/ETF).
+             */
+            sources?: components["schemas"]["ExposureSourceDto"][];
         };
         /**
          * UndoDecisionDto
